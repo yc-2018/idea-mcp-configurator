@@ -1,0 +1,119 @@
+name: 打包并发布
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要创建的版本标签（例如 v1.0.0，留空则只打包不发布）"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 打包 Windows exe
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: 生成应用图标
+        run: python tools/make_icon.py
+
+      - name: 打包
+        env:
+          IDEA_MCP_ROOT: ${{ github.workspace }}
+        run: python -m PyInstaller build.spec --noconfirm --clean
+
+      - name: 冒烟测试（确认 exe 能起来）
+        shell: pwsh
+        run: |
+          $exe = "dist\IDEA-MCP-Configurator.exe"
+          if (-not (Test-Path $exe)) { throw "打包产物不存在：$exe" }
+          $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          Write-Host "产物大小：$size MB"
+
+          $proc = Start-Process -FilePath $exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 2
+            $win = Get-Process -Name "IDEA-MCP-Configurator" -ErrorAction SilentlyContinue |
+                   Where-Object { $_.MainWindowHandle -ne 0 }
+            if ($win) { $ok = $true; break }
+            if ($proc.HasExited) { break }
+          }
+          Get-Process -Name "IDEA-MCP-Configurator" -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $ok) { throw "exe 启动后没有出现窗口，可能缺少依赖" }
+          Write-Host "冒烟测试通过：窗口已出现"
+
+      - name: 计算校验值
+        shell: pwsh
+        run: |
+          $exe = "dist\IDEA-MCP-Configurator.exe"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  IDEA-MCP-Configurator.exe" | Out-File -Encoding ascii "dist\SHA256SUMS.txt"
+          Get-Content "dist\SHA256SUMS.txt"
+
+      # 手动触发且填了 tag 时，就先补上标签
+      - name: 创建版本标签
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        shell: pwsh
+        run: |
+          git tag ${{ inputs.tag }}
+          git push origin ${{ inputs.tag }}
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: IDEA-MCP-Configurator
+          path: |
+            dist/IDEA-MCP-Configurator.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: 发布到 Releases
+        if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: IDEA MCP 配置中心 ${{ inputs.tag || github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            dist/IDEA-MCP-Configurator.exe
+            dist/SHA256SUMS.txt
+          body: |
+            ## 下载
+
+            | 文件 | 说明 |
+            | --- | --- |
+            | `IDEA-MCP-Configurator.exe` | Windows 单文件程序，双击即用，无需安装 Python |
+            | `SHA256SUMS.txt` | 校验值，可用 `certutil -hashfile IDEA-MCP-Configurator.exe SHA256` 比对 |
+
+            ## 使用前提
+
+            - Windows 10/11，需要 WebView2 运行时（系统一般自带）
+            - 本机正在运行 IntelliJ IDEA，并已打开 **设置 → 工具 → MCP 服务器 → 启用 MCP 服务器**
+            - 首次运行如出现 SmartScreen 提示，选择“更多信息 → 仍要运行”（未做代码签名）
+
+            ## 说明
+
+            程序只监听和访问本机 `127.0.0.1`，不联网上传任何数据。
+            修改配置文件前会在同目录留下 `.bak` 备份。

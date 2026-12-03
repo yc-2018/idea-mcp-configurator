@@ -1,0 +1,12 @@
+# 默认统一为 LF，避免跨平台换行漂移
+* text=auto eol=lf
+
+# Windows 批处理必须是 CRLF，否则某些环境下解析异常
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制文件不做换行转换
+*.ico binary
+*.png binary
+*.exe binary

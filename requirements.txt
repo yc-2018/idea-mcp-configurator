@@ -1,0 +1,6 @@
+# 运行必需的第三方库
+pywebview>=5.0
+pyyaml>=6.0
+
+# 仅用于生成图标（tools/make_icon.py）
+pillow>=10.0
